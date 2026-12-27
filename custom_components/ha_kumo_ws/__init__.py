@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CN105_ENTITY_CODES,
@@ -25,6 +26,7 @@ from .pykumo2.errors import AuthenticationError, KumoError
 from .remote_steer import async_remove_records as async_remove_steer_records
 from .remote_temp import async_remove_sources
 from .repairs import async_setup_repairs
+from .services import async_register_actions
 from .smart_control import async_remove_records
 from .storage import async_remove_store
 
@@ -36,6 +38,11 @@ ENTRY_PLATFORMS = [*PLATFORMS, Platform.BINARY_SENSOR, Platform.BUTTON, Platform
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 LEGACY_UNIQUE_ID_SUFFIXES = {"RSSI": "wifi_rssi", "Two-Figures Code": "two_figures_code"}
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    async_register_actions(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: KumoConfigEntry) -> bool:

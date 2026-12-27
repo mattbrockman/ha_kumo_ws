@@ -81,11 +81,33 @@ class CloudRestClient:
     async def get_sites(self) -> list[dict[str, Any]]:
         return _as_list(await self._authed("GET", "/v3/sites/", "get"))
 
-    async def get_zones(self, site_id: str) -> list[dict[str, Any]]:
-        return _as_list(await self._authed("GET", f"/v3/sites/{site_id}/zones", "get"))
+    async def get_zones(self, site_id: str, *, essential: bool = False) -> list[dict[str, Any]]:
+        path = f"/v3/sites/{site_id}/zones"
+        return _as_list(await self._authed("GET", path, "get", essential=essential))
 
-    async def get_device(self, serial: str) -> dict[str, Any]:
-        return _as_dict(await self._authed("GET", f"/v3/devices/{serial}", "get"))
+    async def get_device(self, serial: str, *, essential: bool = False) -> dict[str, Any]:
+        path = f"/v3/devices/{serial}"
+        return _as_dict(await self._authed("GET", path, "get", essential=essential))
+
+    async def set_hold(self, site_id: str, zone_id: str, end_time: int | None) -> None:
+        """Hold a zone until end_time (epoch seconds, a number on the wire); None is permanent."""
+        zone = {"id": zone_id, "enabled": True, "type": "hold"}
+        body = {"siteId": site_id, "endTime": end_time, "zones": [zone]}
+        await self._authed(
+            "POST", f"/v4/sites/{site_id}/hold", "command", body=body, essential=True
+        )
+
+    async def end_hold(self, site_id: str, zone_id: str) -> None:
+        """End a zone's hold; the schedule's current event then applies."""
+        zone = {"id": zone_id, "enabled": False, "type": "hold"}
+        body = {"siteId": site_id, "zones": [zone]}
+        await self._authed(
+            "POST", f"/v4/sites/{site_id}/hold", "command", body=body, essential=True
+        )
+
+    async def reset_filter(self, zone_id: str) -> None:
+        path = f"/v3/zones/{zone_id}/reset-filter"
+        await self._authed("PATCH", path, "command", body={}, essential=True)
 
     async def get_device_status(self, serial: str) -> dict[str, Any]:
         """Adapter status; contains cryptoSerial, never log it unredacted."""

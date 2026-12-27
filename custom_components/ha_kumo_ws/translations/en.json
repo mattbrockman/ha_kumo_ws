@@ -540,6 +540,38 @@
       },
       "cloud_connected": {
         "name": "Kumo Cloud connection"
+      },
+      "schedule_active": {
+        "name": "Schedule",
+        "state_attributes": {
+          "schedule_owner": {
+            "name": "Schedule owner"
+          }
+        }
+      },
+      "schedule_hold": {
+        "name": "Hold",
+        "state_attributes": {
+          "hold_type": {
+            "name": "Hold type",
+            "state": {
+              "until_next_event": "Until the next schedule event",
+              "until_specific_time": "Until a set time",
+              "permanent": "Permanent"
+            }
+          },
+          "hold_until": {
+            "name": "Hold until"
+          },
+          "hold_source": {
+            "name": "Hold source",
+            "state": {
+              "hold": "Kumo Cloud",
+              "away": "Away mode",
+              "wall_control": "Wall control"
+            }
+          }
+        }
       }
     },
     "button": {
@@ -548,6 +580,12 @@
       },
       "refresh_credentials": {
         "name": "Refresh local credentials"
+      },
+      "resume_schedule": {
+        "name": "Resume schedule"
+      },
+      "reset_filter": {
+        "name": "Reset filter reminder"
       }
     },
     "select": {
@@ -624,6 +662,93 @@
     },
     "refresh_credentials_failed": {
       "message": "Refreshing local credentials failed: {error}."
+    },
+    "zone_not_found": {
+      "message": "Kumo Cloud does not list this unit, so nothing was sent."
+    },
+    "away_mode": {
+      "message": "Away mode is on for this unit. End it in the Comfort app first. Nothing was sent."
+    },
+    "schedule_none": {
+      "message": "This unit has no active schedule in Kumo Cloud, so there is nothing to resume. Nothing was sent."
+    },
+    "schedule_unknown": {
+      "message": "Kumo Cloud did not say whether this unit has an active schedule, so nothing was sent."
+    },
+    "schedule_wall_control": {
+      "message": "This unit's schedule is run by the wall control ({owner}), which Kumo Cloud cannot resume. Nothing was sent."
+    },
+    "resume_open_failed": {
+      "message": "The schedule was not resumed, and no temporary hold was made: {error}."
+    },
+    "resume_end_failed": {
+      "message": "The hold could not be ended, so it is still on: {error}."
+    },
+    "resume_end_failed_temporary": {
+      "message": "The schedule was not resumed: {error}. A temporary hold is still on. It ends by itself at {time}, and the schedule resumes then."
+    },
+    "resume_not_confirmed": {
+      "message": "The request to resume the schedule was sent, but it could not be confirmed: {error}"
+    },
+    "resume_not_applied": {
+      "message": "Kumo Cloud still reports a hold, so the schedule has not resumed."
+    },
+    "resume_not_applied_temporary": {
+      "message": "Kumo Cloud still reports a hold, so the schedule has not resumed. A temporary hold ends by itself at {time}."
+    },
+    "hold_end_required": {
+      "message": "Give exactly one of: until, duration or permanent."
+    },
+    "hold_end_past": {
+      "message": "The hold must end in the future."
+    },
+    "temperature_out_of_range": {
+      "message": "{temperature} is outside this unit's range of {low} to {high}. Nothing was sent."
+    },
+    "hold_wall_control": {
+      "message": "This unit's schedule is run by the wall control ({owner}), so a Kumo Cloud hold would not stop it. Nothing was sent."
+    },
+    "hold_temperature_failed": {
+      "message": "The temperature was not set, and no hold was made: {error}"
+    },
+    "hold_failed": {
+      "message": "The hold was not made: {error}."
+    },
+    "hold_failed_after_temperature": {
+      "message": "The temperature was set, but the hold failed: {error}. The schedule can change the temperature at its next event."
+    },
+    "hold_not_confirmed": {
+      "message": "Kumo Cloud accepted the hold, but it could not be confirmed: {error}"
+    },
+    "hold_not_confirmed_after_temperature": {
+      "message": "The temperature was set and Kumo Cloud accepted the hold, but the hold could not be confirmed: {error}"
+    },
+    "hold_not_recorded": {
+      "message": "Kumo Cloud accepted the hold but does not report it, so it may not be in place."
+    },
+    "hold_not_recorded_after_temperature": {
+      "message": "The temperature was set, but Kumo Cloud does not report the hold, so the schedule may change the temperature at its next event."
+    },
+    "resume_open_unconfirmed": {
+      "message": "Kumo Cloud did not confirm that the temporary hold opened, so the schedule may not have resumed. A request to end the hold was sent. Check the unit's temperature."
+    },
+    "resume_end_unknown": {
+      "message": "The request to end the hold got no clear answer: {error}. The hold may or may not be on."
+    },
+    "resume_hold_unknown": {
+      "message": "The schedule may not have resumed: {error}. A temporary hold may or may not be on. If it is, it ends by itself at {time}."
+    },
+    "hold_uncertain": {
+      "message": "The hold may or may not be on: {error}. Check the Hold sensor."
+    },
+    "hold_uncertain_after_temperature": {
+      "message": "The temperature was set. The hold may or may not be on: {error}. Check the Hold sensor."
+    },
+    "hold_other_on": {
+      "message": "The request got no clear answer: {error}. A hold is on, but it is not the one asked for. Check the Hold sensor."
+    },
+    "hold_other_on_after_temperature": {
+      "message": "The temperature was set. The request got no clear answer: {error}. A hold is on, but it is not the one asked for. Check the Hold sensor."
     }
   },
   "issues": {
@@ -638,6 +763,38 @@
     "remote_temp_source_lost": {
       "title": "Remote temperature lost for {name}",
       "description": "The Home Assistant temperature sensor mapped to {name} became unavailable, so the unit returned to its own temperature source or setpoint. Home Assistant resumes using the sensor and this issue clears once the sensor reports again."
+    }
+  },
+  "services": {
+    "resume_schedule": {
+      "name": "Resume schedule",
+      "description": "Ends any hold so the unit returns to its current schedule event."
+    },
+    "set_hold": {
+      "name": "Set hold",
+      "description": "Holds the unit's settings against its schedule. Give exactly one of until, duration or permanent.",
+      "fields": {
+        "temperature": {
+          "name": "Temperature",
+          "description": "Target temperature to set first, in your Home Assistant unit. Leave empty to hold the current settings."
+        },
+        "until": {
+          "name": "Until",
+          "description": "When the hold ends."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "How long the hold lasts."
+        },
+        "permanent": {
+          "name": "Permanent",
+          "description": "Hold until it is ended."
+        }
+      }
+    },
+    "reset_filter": {
+      "name": "Reset filter reminder",
+      "description": "Clears the unit's filter reminder after cleaning the filter."
     }
   }
 }

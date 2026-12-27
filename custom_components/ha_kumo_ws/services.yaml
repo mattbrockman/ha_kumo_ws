@@ -1,0 +1,32 @@
+resume_schedule:
+  target:
+    entity:
+      integration: ha_kumo_ws
+      domain: climate
+set_hold:
+  target:
+    entity:
+      integration: ha_kumo_ws
+      domain: climate
+  fields:
+    temperature:
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 0.5
+          mode: box
+    until:
+      selector:
+        datetime:
+    duration:
+      selector:
+        duration:
+    permanent:
+      selector:
+        boolean:
+reset_filter:
+  target:
+    entity:
+      integration: ha_kumo_ws
+      domain: climate

@@ -41,6 +41,7 @@ class CloudTransport:
         self._profiles: dict[str, Mapping[str, Any]] = {}
         self._zones: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         self._listener: Callable[[str, StatePatch], None] | None = None
+        self._hold_listener: Callable[[str, Mapping[str, Any]], None] | None = None
         socket.set_listener(self._on_socket_event)
 
     def register(self, serial: str, site_id: str) -> None:
@@ -52,6 +53,14 @@ class CloudTransport:
 
     def set_listener(self, cb: Callable[[str, StatePatch], None]) -> None:
         self._listener = cb
+
+    def set_hold_listener(self, cb: Callable[[str, Mapping[str, Any]], None]) -> None:
+        """Holds are not unit state, so their events bypass the state listener."""
+        self._hold_listener = cb
+
+    def forget_zones(self, site_id: str) -> None:
+        """Make the next status fetch read the site again."""
+        self._zones.pop(site_id, None)
 
     async def async_execute(self, serial: str, command: Command, state: DeviceState) -> None:
         if not self._codec.supports(command):
@@ -125,6 +134,10 @@ class CloudTransport:
     def _on_socket_event(self, event: str, payload: Mapping[str, Any]) -> None:
         serial = payload.get("deviceSerial")
         if not isinstance(serial, str):
+            return
+        if event == "hold_update":
+            if self._hold_listener is not None:
+                self._hold_listener(serial, payload)
             return
         values: dict[str, Any] | None = None
         if event == "profile_update":

@@ -102,6 +102,36 @@ The Kumo Cloud cannot accept a remote temperature, so a unit reached only throug
 
 The Compressor sensor needs CN105 code 0x06. The 0x03 runtime counter is still exposed as a sensor but is no longer used to infer compressor activity, because it rises whenever the unit is on.
 
+## Schedules, holds and the filter reminder
+These need Kumo Cloud, so they are added only when the entry uses the cloud. Schedules themselves are still edited in the Comfort app.
+
+Each unit gets:
+- **Schedule** (binary sensor): whether the unit has an active schedule, with a `schedule_owner` attribute.
+- **Hold** (binary sensor): whether a hold is on, with `hold_type`, `hold_until` and `hold_source` attributes.
+- **Resume schedule** and **Reset filter reminder** buttons.
+
+Anything the cloud does not report shows as unknown. Hold changes arrive by push; everything is also read every 15 minutes.
+
+Actions, all targeting a climate entity:
+
+| Action | Fields | What it does |
+|---|---|---|
+| `ha_kumo_ws.resume_schedule` | none | Ends any hold so the current schedule event applies. With no Comfort app or cloud hold on, it opens a 5 minute hold, confirms it, and ends it at once. |
+| `ha_kumo_ws.set_hold` | `temperature` (optional), and exactly one of `until`, `duration`, `permanent: true` | Sets the temperature if given, then holds. `temperature` is in your Home Assistant unit; an `until` without a time zone is local time. |
+| `ha_kumo_ws.reset_filter` | none | Clears the filter reminder. |
+
+```yaml
+action: ha_kumo_ws.set_hold
+target:
+  entity_id: climate.living_room
+data:
+  temperature: 20
+  duration:
+    hours: 3
+```
+
+Actions raise an error, and say what did or did not happen, when the unit has no active schedule (resume), when a wall control runs the schedule, while Away mode is on (resume and hold), or when the cloud does not confirm the change. A `temperature` needs a mode with a single setpoint, so in heat/cool mode set the range first and hold without one.
+
 ## Project Layout
 - `/custom_components/ha_kumo_ws/` — Home Assistant custom component
   - `climate.py` — climate entity
