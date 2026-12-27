@@ -66,6 +66,23 @@ def _reason(err: Exception) -> str:
     return str(err)
 
 
+def _definitely_refused(err: KumoError) -> bool:
+    """The cloud turned the request down, so it changed nothing. A timeout or 5xx does not say."""
+    if isinstance(err, RateLimitedError | AuthenticationError):
+        return True
+    status = re.search(r"HTTP (\d{3})", str(err))
+    return status is not None and status[1].startswith("4") and status[1] != "408"
+
+
+def _is_open(info: ScheduleInfo) -> bool:
+    """A cloud hold is on. The adapter's end time alone can be a lagging copy of an ended one."""
+    return info.hold_enabled is True and info.hold_on(dt_util.utcnow()) is True
+
+
+def _is_ended(info: ScheduleInfo) -> bool:
+    return info.hold_enabled is False and not info.wall_hold(dt_util.utcnow())
+
+
 def _cause(err: HomeAssistantError) -> str:
     """Why a queued command failed, in the same words as the other steps."""
     return _reason(err.__cause__) if isinstance(err.__cause__, KumoError) else str(err)
@@ -170,43 +187,65 @@ class ScheduleManager:
                 raise _refused("schedule_unknown")
             if not info.active:
                 raise _refused("schedule_none")
-            rest = self._hub.rest
-            assert rest is not None
-            expires: str | None = None
-            if info.hold_on(dt_util.utcnow()) is not True:
-                # A plain setpoint change opens no hold, and ending one that is not there
-                # does not reapply the schedule.
-                end = dt_util.utcnow() + TEMP_HOLD
-                expires = _clock_time(end)
-                try:
-                    await rest.set_hold(site, zone_id, int(end.timestamp()))
-                except KumoError as err:
-                    raise _error("resume_open_failed", error=_reason(err), time=expires) from err
-            try:
-                try:
-                    await rest.end_hold(site, zone_id)
-                except KumoError:
-                    await rest.end_hold(site, zone_id)
-            except KumoError as err:
-                # Show whatever hold was left behind.
-                with contextlib.suppress(HomeAssistantError):
-                    await self._async_read(serial)
-                if expires is None:
-                    raise _error("resume_end_failed", error=_reason(err)) from err
-                raise _error(
-                    "resume_end_failed_temporary", error=_reason(err), time=expires
-                ) from err
-            ended = await self._async_confirm(
-                serial,
-                lambda i: i.hold_enabled is False and not i.wall_hold(dt_util.utcnow()),
-                "resume_not_confirmed",
-            )
-            if not ended:
-                if expires is None:
-                    raise _error("resume_not_applied")
-                raise _error("resume_not_applied_temporary", time=expires)
-        self._release_park(serial)
+            await self._async_end_holds(serial, site, zone_id, info)
         await self._async_refresh_unit(serial)
+        await self._async_release_park(serial)
+
+    async def _async_end_holds(
+        self, serial: str, site: str, zone_id: str, info: ScheduleInfo
+    ) -> None:
+        """Send an end for a hold known to be open, opening a short one first if needed."""
+        rest = self._hub.rest
+        assert rest is not None
+        expires: str | None = None
+        opened = True
+        if not _is_open(info):
+            # A plain setpoint change opens no hold, and ending one that is not there
+            # does not reapply the schedule.
+            end = dt_util.utcnow() + TEMP_HOLD
+            expires = _clock_time(end)
+            try:
+                await rest.set_hold(site, zone_id, int(end.timestamp()))
+            except KumoError as err:
+                if _definitely_refused(err):
+                    raise _error("resume_open_failed", error=_reason(err)) from err
+            opened = await self._async_check(serial, _is_open)
+        failures: list[KumoError] = []
+        for _attempt in range(2):
+            try:
+                await rest.end_hold(site, zone_id)
+                break
+            except KumoError as err:
+                failures.append(err)
+        if len(failures) == 2:
+            await self._async_report_end_failure(serial, failures, expires, opened)
+        elif not await self._async_confirm(serial, _is_ended, "resume_not_confirmed"):
+            if expires is None:
+                raise _error("resume_not_applied")
+            raise _error("resume_not_applied_temporary", time=expires)
+        if not opened:
+            raise _error("resume_open_unconfirmed")
+
+    async def _async_report_end_failure(
+        self, serial: str, failures: list[KumoError], expires: str | None, opened: bool
+    ) -> None:
+        """Raise what is known after both ends failed; return if the hold ended anyway."""
+        error = _reason(failures[-1])
+        if all(_definitely_refused(err) for err in failures):
+            # Show whatever hold was left behind.
+            with contextlib.suppress(HomeAssistantError):
+                await self._async_read(serial)
+            still_on = opened
+        else:
+            if await self._async_check(serial, _is_ended):
+                return
+            info = self._info.get(serial)
+            still_on = info is not None and _is_open(info)
+        if expires is None:
+            key = "resume_end_failed" if still_on else "resume_end_unknown"
+            raise _error(key, error=error) from failures[-1]
+        key = "resume_end_failed_temporary" if still_on else "resume_hold_unknown"
+        raise _error(key, error=error, time=expires) from failures[-1]
 
     async def async_set_hold(
         self,
@@ -234,12 +273,20 @@ class ScheduleManager:
             try:
                 await rest.set_hold(site, zone_id, None if end is None else int(end.timestamp()))
             except KumoError as err:
-                raise _error(f"hold_failed{suffix}", error=_reason(err)) from err
-            made = await self._async_confirm(
-                serial, lambda i: _is_requested_hold(i, end), f"hold_not_confirmed{suffix}"
-            )
-            if not made:
-                raise _error(f"hold_not_recorded{suffix}")
+                if _definitely_refused(err):
+                    raise _error(f"hold_failed{suffix}", error=_reason(err)) from err
+                # The request may have landed; look before saying anything.
+                if not await self._async_check(serial, lambda i: _is_requested_hold(i, end)):
+                    found = self._info.get(serial)
+                    other = found is not None and _is_open(found)
+                    key = "hold_other_on" if other else "hold_uncertain"
+                    raise _error(f"{key}{suffix}", error=_reason(err)) from err
+            else:
+                made = await self._async_confirm(
+                    serial, lambda i: _is_requested_hold(i, end), f"hold_not_confirmed{suffix}"
+                )
+                if not made:
+                    raise _error(f"hold_not_recorded{suffix}")
         await self._async_refresh_unit(serial)
 
     async def async_reset_filter(self, serial: str) -> None:
@@ -308,15 +355,43 @@ class ScheduleManager:
             raise _error(unreadable, error=str(failure)) from failure
         return False
 
+    async def _async_check(self, serial: str, done: Callable[[ScheduleInfo], bool]) -> bool:
+        """Read back until done; an unreadable cloud counts as not done."""
+        try:
+            return await self._async_confirm(serial, done, "resume_not_confirmed")
+        except HomeAssistantError:
+            return False
+
     async def _async_refresh_unit(self, serial: str) -> None:
         """Ask for the unit's new setpoints in case no push brings them."""
         coordinator = self._hub.coordinators[serial]
+        if self._hub.cloud is not None:
+            self._hub.cloud.forget_zones(self._hub.devices[serial].site_id)
         coordinator.link.request_backstop()
         await coordinator.async_request_refresh()
 
-    @callback
-    def _release_park(self, serial: str) -> None:
-        """Auto off must not undo the schedule that was just resumed."""
+    async def _async_release_park(self, serial: str) -> None:
+        """Drop auto off's record only once the unit is seen running again.
+
+        While it is still off, the schedule may not have reached it, and without the
+        record nothing would turn it back on.
+        """
+        rest, codec = self._hub.rest, self._hub.codec
+        assert rest is not None and codec is not None
+        if self._hub.park_records.get(serial) is None:
+            return
+        for delay in CONFIRM_DELAYS:
+            if delay:
+                await self.sleep(delay)
+            try:
+                details = await rest.get_device(serial, essential=True)
+            except KumoError as err:
+                _LOGGER.debug("Power not read back: %s", _reason(err))
+                continue
+            if codec.decode_device(details).get("power") is True:
+                break
+        else:
+            return
         if (controller := self._hub.controllers.get(serial)) is not None:
             controller.async_cancel()
         elif self._hub.park_records.pop(serial) is not None:

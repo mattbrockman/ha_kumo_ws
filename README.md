@@ -116,7 +116,7 @@ Actions, all targeting a climate entity:
 
 | Action | Fields | What it does |
 |---|---|---|
-| `ha_kumo_ws.resume_schedule` | none | Ends any hold so the current schedule event applies. With no hold on, it opens a 5 minute hold and ends it at once. |
+| `ha_kumo_ws.resume_schedule` | none | Ends any hold so the current schedule event applies. With no Comfort app or cloud hold on, it opens a 5 minute hold, confirms it, and ends it at once. |
 | `ha_kumo_ws.set_hold` | `temperature` (optional), and exactly one of `until`, `duration`, `permanent: true` | Sets the temperature if given, then holds. `temperature` is in your Home Assistant unit; an `until` without a time zone is local time. |
 | `ha_kumo_ws.reset_filter` | none | Clears the filter reminder. |
 

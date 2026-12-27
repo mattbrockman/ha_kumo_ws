@@ -58,6 +58,10 @@ class CloudTransport:
         """Holds are not unit state, so their events bypass the state listener."""
         self._hold_listener = cb
 
+    def forget_zones(self, site_id: str) -> None:
+        """Make the next status fetch read the site again."""
+        self._zones.pop(site_id, None)
+
     async def async_execute(self, serial: str, command: Command, state: DeviceState) -> None:
         if not self._codec.supports(command):
             raise CommandNotSupportedError(f"{type(command).__name__} is local only")

@@ -33,6 +33,8 @@ class FakeCloud:
         # Writes that answer success without changing anything.
         self.ignore: set[str] = set()
         self.sockets: list[FakeSocket] = []
+        # Hold writes ("hold" or "end") that apply but whose reply never arrives.
+        self.lose_reply: list[str] = []
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
@@ -55,7 +57,13 @@ class FakeCloud:
                 if status:
                     return httpx.Response(int(status), json={"error": "nope"})
                 break
-        return self._route(method, path, body)
+        response = self._route(method, path, body)
+        if path.endswith("/hold") and method == "POST":
+            kind = "hold" if body["zones"][0]["enabled"] else "end"
+            if kind in self.lose_reply:
+                self.lose_reply.remove(kind)
+                raise httpx.ReadTimeout("lost", request=request)
+        return response
 
     def _route(self, method: str, path: str, body: Any) -> httpx.Response:
         if path in ("/v3/login", "/v3/refresh"):

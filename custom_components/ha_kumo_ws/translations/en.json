@@ -679,7 +679,7 @@
       "message": "This unit's schedule is run by the wall control ({owner}), which Kumo Cloud cannot resume. Nothing was sent."
     },
     "resume_open_failed": {
-      "message": "The schedule was not resumed: {error}. If a temporary hold was created anyway, it ends by itself at {time}."
+      "message": "The schedule was not resumed, and no temporary hold was made: {error}."
     },
     "resume_end_failed": {
       "message": "The hold could not be ended, so it is still on: {error}."
@@ -728,6 +728,27 @@
     },
     "hold_not_recorded_after_temperature": {
       "message": "The temperature was set, but Kumo Cloud does not report the hold, so the schedule may change the temperature at its next event."
+    },
+    "resume_open_unconfirmed": {
+      "message": "Kumo Cloud did not confirm that the temporary hold opened, so the schedule may not have resumed. A request to end the hold was sent. Check the unit's temperature."
+    },
+    "resume_end_unknown": {
+      "message": "The request to end the hold got no clear answer: {error}. The hold may or may not be on."
+    },
+    "resume_hold_unknown": {
+      "message": "The schedule may not have resumed: {error}. A temporary hold may or may not be on. If it is, it ends by itself at {time}."
+    },
+    "hold_uncertain": {
+      "message": "The hold may or may not be on: {error}. Check the Hold sensor."
+    },
+    "hold_uncertain_after_temperature": {
+      "message": "The temperature was set. The hold may or may not be on: {error}. Check the Hold sensor."
+    },
+    "hold_other_on": {
+      "message": "The request got no clear answer: {error}. A hold is on, but it is not the one asked for. Check the Hold sensor."
+    },
+    "hold_other_on_after_temperature": {
+      "message": "The temperature was set. The request got no clear answer: {error}. A hold is on, but it is not the one asked for. Check the Hold sensor."
     }
   },
   "issues": {

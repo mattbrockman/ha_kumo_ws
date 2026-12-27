@@ -11,6 +11,7 @@ from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.ha_kumo_ws.const import DOMAIN
+from custom_components.ha_kumo_ws.pykumo2.domain.enums import HvacMode
 
 from .fake_cloud import HOUSE, SITE, FakeCloud, iso
 
@@ -90,13 +91,14 @@ async def test_resume_with_a_hold_only_ends_it(
     assert _holds(cloud) == [(False, None)]
 
 
-async def test_resume_ends_a_wall_control_hold(
+async def test_resume_with_only_an_adapter_end_time_opens_a_hold_first(
     hass: HomeAssistant, cloud: FakeCloud, ids: Ids
 ) -> None:
+    # A wall control hold, or the lagging copy of a hold that has just ended.
     later = int(datetime.now(UTC).timestamp()) + 3600
     cloud.zones[HOUSE]["adapter"]["scheduleHoldEndTime"] = later
     await _call(hass, "resume_schedule", ids["house"]["climate"])
-    assert _holds(cloud) == [(False, None)]
+    assert [enabled for enabled, _ in _holds(cloud)] == [True, False]
 
 
 @pytest.mark.parametrize(
@@ -124,7 +126,7 @@ async def test_resume_refused_sends_nothing(
     assert cloud.writes == []
 
 
-@pytest.mark.parametrize("status", [400, 401, 429, 500])
+@pytest.mark.parametrize("status", [400, 401, 429])
 async def test_resume_first_step_failure(
     hass: HomeAssistant, cloud: FakeCloud, ids: Ids, status: int
 ) -> None:
@@ -133,6 +135,7 @@ async def test_resume_first_step_failure(
     with pytest.raises(HomeAssistantError) as err:
         await _call(hass, "resume_schedule", ids["house"]["climate"])
     assert err.value.translation_key == "resume_open_failed"
+    assert "no temporary hold was made" in str(err.value)
     assert "zone-house" not in str(err.value) and SITE not in str(err.value)
     assert all(enabled for enabled, _ in _holds(cloud))
 
@@ -251,7 +254,7 @@ async def test_hold_temperature_fails(hass: HomeAssistant, cloud: FakeCloud, ids
     assert _holds(cloud) == []
 
 
-@pytest.mark.parametrize("status", [400, 401, 429, 500])
+@pytest.mark.parametrize("status", [400, 401, 429])
 async def test_hold_fails_after_temperature(
     hass: HomeAssistant, cloud: FakeCloud, ids: Ids, status: int
 ) -> None:
@@ -363,3 +366,120 @@ async def test_hold_that_leaves_the_old_hold_in_place(
     with pytest.raises(HomeAssistantError) as err:
         await _call(hass, "set_hold", climate, duration={"hours": 1})
     assert err.value.translation_key == "hold_not_recorded"
+
+
+async def test_resume_open_reply_lost_but_hold_landed(
+    hass: HomeAssistant, cloud: FakeCloud, ids: Ids
+) -> None:
+    cloud.lose_reply.append("hold")
+    await _call(hass, "resume_schedule", ids["house"]["climate"])
+    assert [enabled for enabled, _ in _holds(cloud)] == [True, False]
+
+
+@pytest.mark.parametrize("how", ["server_error", "ignored"])
+async def test_resume_unconfirmed_open_still_sends_the_end(
+    hass: HomeAssistant, cloud: FakeCloud, ids: Ids, how: str
+) -> None:
+    if how == "ignored":
+        cloud.ignore.add("hold")
+    else:
+        cloud.fail("POST", "/hold", 500)
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(hass, "resume_schedule", ids["house"]["climate"])
+    assert err.value.translation_key == "resume_open_unconfirmed"
+    assert [enabled for enabled, _ in _holds(cloud)] == [True, False]
+
+
+async def test_resume_end_reply_lost_but_hold_ended(
+    hass: HomeAssistant, cloud: FakeCloud, ids: Ids
+) -> None:
+    cloud.lose_reply += ["end", "end"]
+    await _call(hass, "resume_schedule", ids["house"]["climate"])
+    assert _state(hass, ids["house"]["hold"]) == "off"
+
+
+async def test_resume_end_unclear_and_unreadable(
+    hass: HomeAssistant, cloud: FakeCloud, ids: Ids
+) -> None:
+    cloud.fail("POST", "/hold", 0, 500, 500)
+    # The first read and the open confirmation work, then nothing does.
+    cloud.fail("GET", "/zones", 0, 0, "*", 500)
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(hass, "resume_schedule", ids["house"]["climate"])
+    assert err.value.translation_key == "resume_hold_unknown"
+    assert "may or may not be on" in str(err.value)
+
+
+async def test_resume_end_refused(hass: HomeAssistant, cloud: FakeCloud, ids: Ids) -> None:
+    cloud.fail("POST", "/hold", 0, 400, 400)
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(hass, "resume_schedule", ids["house"]["climate"])
+    assert err.value.translation_key == "resume_end_failed_temporary"
+
+
+async def test_hold_reply_lost_but_hold_landed(
+    hass: HomeAssistant, cloud: FakeCloud, ids: Ids
+) -> None:
+    cloud.lose_reply.append("hold")
+    await _call(hass, "set_hold", ids["office"]["climate"], permanent=True)
+    assert _state(hass, ids["office"]["hold"]) == "on"
+
+
+async def test_hold_unclear_is_never_reported_as_not_made(
+    hass: HomeAssistant, cloud: FakeCloud, ids: Ids
+) -> None:
+    cloud.fail("POST", "/hold", 500)
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(hass, "set_hold", ids["office"]["climate"], permanent=True)
+    assert err.value.translation_key == "hold_uncertain"
+    assert "may or may not be on" in str(err.value)
+    assert "not made" not in str(err.value)
+
+
+async def test_hold_unclear_with_another_hold_on(
+    hass: HomeAssistant, cloud: FakeCloud, ids: Ids
+) -> None:
+    climate = ids["office"]["climate"]
+    await _call(hass, "set_hold", climate, permanent=True)
+    cloud.fail("POST", "/hold", 500)
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(hass, "set_hold", climate, duration={"hours": 1})
+    assert err.value.translation_key == "hold_other_on"
+
+
+@pytest.mark.parametrize(("power", "kept"), [(0, True), (1, False)])
+async def test_park_record_kept_until_the_unit_runs(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    cloud: FakeCloud,
+    ids: Ids,
+    power: int,
+    kept: bool,
+) -> None:
+    records = entry.runtime_data.park_records
+    await records.async_set(HOUSE, HvacMode.HEAT, 0.0)
+    cloud.zones[HOUSE]["adapter"]["power"] = power
+    await _call(hass, "resume_schedule", ids["house"]["climate"])
+    assert (records.get(HOUSE) is not None) is kept
+
+
+async def test_park_record_kept_when_resume_fails(
+    hass: HomeAssistant, entry: MockConfigEntry, cloud: FakeCloud, ids: Ids
+) -> None:
+    records = entry.runtime_data.park_records
+    await records.async_set(HOUSE, HvacMode.HEAT, 0.0)
+    cloud.ignore.add("end")
+    with pytest.raises(HomeAssistantError):
+        await _call(hass, "resume_schedule", ids["house"]["climate"])
+    assert records.get(HOUSE) is not None
+
+
+async def test_resume_reads_past_the_zone_cache(
+    hass: HomeAssistant, entry: MockConfigEntry, cloud: FakeCloud, ids: Ids
+) -> None:
+    coordinator = entry.runtime_data.coordinators[HOUSE]
+    coordinator.link.request_backstop()
+    await coordinator.async_refresh()
+    cloud.zones[HOUSE]["adapter"]["spHeat"] = 17
+    await _call(hass, "resume_schedule", ids["house"]["climate"])
+    assert _attr(hass, ids["house"]["climate"], "temperature") == 17
