@@ -1,5 +1,7 @@
 """Climate platform: one entity per indoor unit, driven by Capabilities."""
 
+from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 from homeassistant.components.climate import ClimateEntity
@@ -16,6 +18,8 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .action import unit_action
 from .cn105_task import fresh_telemetry
@@ -32,6 +36,7 @@ from .pykumo2.domain.commands import (
     SetPower,
     SetSetpoints,
     SetVane,
+    round_half,
 )
 from .pykumo2.domain.enums import FanSpeed, HvacMode, VaneDirection
 from .pykumo2.domain.state import DeviceState
@@ -331,3 +336,54 @@ class KumoClimate(KumoEntity, ClimateEntity):
         if (vane := VaneDirection.parse(swing_mode)) is None:
             raise _invalid("unsupported_swing_mode", mode=swing_mode)
         await self.coordinator.async_execute(SetVane(vane))
+
+    async def async_resume_schedule(self) -> None:
+        await self.coordinator.hub.schedules.async_resume(self.coordinator.serial)
+
+    async def async_reset_filter(self) -> None:
+        await self.coordinator.hub.schedules.async_reset_filter(self.coordinator.serial)
+
+    async def async_set_hold(
+        self,
+        temperature: float | None = None,
+        until: datetime | None = None,
+        duration: timedelta | None = None,
+        permanent: bool = False,
+    ) -> None:
+        """Hold the current or a new temperature until a time, for a while or permanently."""
+        if (until is not None) + (duration is not None) + permanent != 1:
+            raise _invalid("hold_end_required")
+        now = dt_util.utcnow()
+        end = None
+        if until is not None:
+            end = dt_util.as_utc(until)
+        elif duration is not None:
+            end = now + duration
+        if end is not None and end <= now:
+            raise _invalid("hold_end_past")
+        set_temperature = None
+        if temperature is not None:
+            celsius = self._hold_celsius(temperature)
+            set_temperature = partial(self.async_set_temperature, **{ATTR_TEMPERATURE: celsius})
+        await self.coordinator.hub.schedules.async_set_hold(
+            self.coordinator.serial, end, set_temperature
+        )
+
+    def _hold_celsius(self, temperature: float) -> float:
+        """Action input is in Home Assistant's unit; the unit takes half degrees Celsius."""
+        unit = self.hass.config.units.temperature_unit
+        celsius = round_half(
+            TemperatureConverter.convert(temperature, unit, UnitOfTemperature.CELSIUS)
+        )
+        if not self.min_temp <= celsius <= self.max_temp:
+            low, high = (
+                TemperatureConverter.convert(limit, UnitOfTemperature.CELSIUS, unit)
+                for limit in (self.min_temp, self.max_temp)
+            )
+            raise _invalid(
+                "temperature_out_of_range",
+                temperature=f"{temperature:g}",
+                low=f"{low:.0f}",
+                high=f"{high:.0f}",
+            )
+        return celsius

@@ -1,4 +1,4 @@
-"""Button platform: adapter reboot and credential refresh."""
+"""Button platform: schedule, filter reminder, adapter reboot and credential refresh."""
 
 import logging
 
@@ -10,7 +10,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import KumoDeviceCoordinator
-from .entity import KumoHubEntity, KumoLocalEntity, async_setup_units
+from .entity import KumoEntity, KumoHubEntity, KumoLocalEntity, async_setup_units
 from .hub import KumoConfigEntry, KumoHub
 from .pykumo2.domain.commands import RebootAdapter
 
@@ -23,13 +23,45 @@ async def async_setup_entry(
     entry: KumoConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add local-only buttons; the credential refresh needs a cloud login too."""
+    """Add cloud and local-only buttons; the credential refresh needs both."""
     hub = entry.runtime_data
+    if hub.schedules.enabled:
+        async_setup_units(
+            hass,
+            entry,
+            async_add_entities,
+            lambda c: [KumoResumeScheduleButton(c), KumoResetFilterButton(c)],
+        )
     if not hub.local_capable:
         return
     async_setup_units(hass, entry, async_add_entities, lambda c: [KumoRebootButton(c)])
     if hub.has_cloud and hub.credentials is not None:
         async_add_entities([KumoRefreshCredentialsButton(hub)])
+
+
+class KumoResumeScheduleButton(KumoEntity, ButtonEntity):
+    """End any hold and return to the schedule."""
+
+    _attr_translation_key = "resume_schedule"
+
+    def __init__(self, coordinator: KumoDeviceCoordinator) -> None:
+        super().__init__(coordinator, "resume_schedule")
+
+    async def async_press(self) -> None:
+        await self.coordinator.hub.schedules.async_resume(self.coordinator.serial)
+
+
+class KumoResetFilterButton(KumoEntity, ButtonEntity):
+    """Clear the filter reminder."""
+
+    _attr_translation_key = "reset_filter"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: KumoDeviceCoordinator) -> None:
+        super().__init__(coordinator, "reset_filter")
+
+    async def async_press(self) -> None:
+        await self.coordinator.hub.schedules.async_reset_filter(self.coordinator.serial)
 
 
 class KumoRebootButton(KumoLocalEntity, ButtonEntity):

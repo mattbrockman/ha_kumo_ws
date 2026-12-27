@@ -83,7 +83,7 @@ from .pykumo2.local.transport import LocalTransport
 from .pykumo2.routing.address import AddressResolver
 from .pykumo2.routing.health import HealthTracker
 from .pykumo2.routing.policy import RoutingPolicy
-from .pykumo2.routing.router import DeviceLink
+from .pykumo2.routing.router import BACKSTOP_INTERVAL, DeviceLink
 from .pykumo2.routing.session_manager import CloudLeaseManager
 from .remote_steer import SetpointSteerer, SteerOptions, SteerRecords, async_restore_targets
 from .remote_temp import (
@@ -92,6 +92,7 @@ from .remote_temp import (
     async_restore_source,
     default_stale_after,
 )
+from .schedule import ScheduleManager
 from .smart_control import ControlOptions, ParkRecords, SmartController, async_release
 from .storage import HaCredentialRepository
 
@@ -101,6 +102,9 @@ type KumoConfigEntry = ConfigEntry[KumoHub]
 type _Inventory = dict[str, tuple[KumoDevice, dict[str, Any]]]
 
 ISSUE_CLOUD_AUTH = "cloud_auth_failed"
+# Hold changes arrive by socket push; this catches the rest, no more often than the
+# existing 900 s cloud backstop fetch.
+SCHEDULE_REFRESH = timedelta(seconds=BACKSTOP_INTERVAL)
 
 
 def _local_client(address: str, creds: UnitCredentials) -> LocalUnitClient:
@@ -143,6 +147,7 @@ class KumoHub:
         self._cidrs: list[str] = []
         self._known: dict[str, tuple[tuple[str, str], str]] = {}
         self._site_ids: list[str] = list(entry.data.get(CONF_SITE_IDS) or [])
+        self.schedules = ScheduleManager(self)
 
         self.rest: CloudRestClient | None = None
         self.tokens: TokenManager | None = None
@@ -255,6 +260,7 @@ class KumoHub:
             self._unsubs.append(self.credentials.add_listener(self._on_credentials_changed))
         if self.cloud is not None:
             self.cloud.set_listener(self._on_push)
+            self.cloud.set_hold_listener(self.schedules.async_apply_push)
         await self.park_records.async_load()
         await self.source_records.async_load()
         await self.steer_records.async_load()
@@ -273,6 +279,15 @@ class KumoHub:
         for serial in self.steer_records.serials() - self.coordinators.keys():
             await self.steer_records.async_pop(serial)
         if self.has_cloud:
+            if self.schedules.enabled:
+                self._unsubs.append(
+                    async_track_time_interval(
+                        self.hass,
+                        self._on_schedule_tick,
+                        SCHEDULE_REFRESH,
+                        cancel_on_shutdown=True,
+                    )
+                )
             self._unsubs.append(
                 async_track_time_interval(
                     self.hass,
@@ -287,6 +302,7 @@ class KumoHub:
         self._stopping = True
         while self._unsubs:
             self._unsubs.pop()()
+        self.schedules.async_stop()
         tasks = list(self._tasks)
         for task in tasks:
             task.cancel()
@@ -342,7 +358,7 @@ class KumoHub:
         lost_after = float(mapping.get(CONF_RT_LOST_AFTER) or DEFAULT_RT_LOST_AFTER)
         steer = self._wants_steering(serial)
         if self.steer_records.pending(serial) and not (steer and entity_id):
-            self._spawn(
+            self.async_spawn(
                 async_restore_targets(coordinator, self.steer_records),
                 f"{serial} setpoint restore",
             )
@@ -365,7 +381,7 @@ class KumoHub:
             return
         manage_source = bool(mapping.get(CONF_RT_MANAGE_SOURCE, True))
         if self.source_records.pending(serial) and not (entity_id and manage_source):
-            self._spawn(
+            self.async_spawn(
                 async_restore_source(coordinator, self.source_records),
                 f"{serial} temp source restore",
             )
@@ -412,7 +428,7 @@ class KumoHub:
         serial = coordinator.serial
         options = self.control_options(serial)
         if not options.auto_off and (record := self.park_records.get(serial)) is not None:
-            self._spawn(
+            self.async_spawn(
                 async_release(coordinator, self.park_records, record.mode),
                 f"{serial} fan park release",
             )
@@ -470,7 +486,8 @@ class KumoHub:
         task.add_done_callback(self._tasks.discard)
         return task
 
-    def _spawn(self, coro: Coroutine[Any, Any, None], name: str) -> None:
+    def async_spawn(self, coro: Coroutine[Any, Any, None], name: str) -> None:
+        """Start owned work without waiting for it; dropped once stopping."""
         if self._stopping:
             coro.close()
             return
@@ -484,7 +501,7 @@ class KumoHub:
             return
         missing = sorted(s for s in self.devices if not self.local.has_unit(s))
         if missing:
-            self._spawn(self._async_fetch_credentials(missing), "credential fetch")
+            self.async_spawn(self._async_fetch_credentials(missing), "credential fetch")
 
     async def _async_fetch_credentials(self, serials: list[str]) -> None:
         assert self.credentials is not None
@@ -577,6 +594,7 @@ class KumoHub:
             if decoded is None:
                 continue
             serial, values = decoded
+            self.schedules.async_apply_zone(serial, record.zone)
             meta = self.credentials.meta(serial) if self.credentials is not None else {}
             unit = self.credentials.get(serial) if self.credentials is not None else None
             has_mhk2 = record.adapter.get("hasMhk2")
@@ -660,8 +678,12 @@ class KumoHub:
         async_dispatcher_send(self.hass, new_device_signal(self.entry.entry_id), device.serial)
 
     @callback
+    def _on_schedule_tick(self, _now: datetime) -> None:
+        self.async_spawn(self.schedules.async_refresh(), "schedule refresh")
+
+    @callback
     def _on_inventory_tick(self, _now: datetime) -> None:
-        self._spawn(self.async_refresh_inventory(), "inventory")
+        self.async_spawn(self.async_refresh_inventory(), "inventory")
 
     async def async_refresh_inventory(self) -> None:
         """Refresh inventory as hub-owned work."""
@@ -747,7 +769,9 @@ class KumoHub:
                 self.local.add_unit(serial, unit)
                 creds_changed, address_changed = True, False
                 if serial in self.steerers and not self._wants_steering(serial):
-                    self._spawn(self._async_switch_to_feeder(serial), f"{serial} feeder switch")
+                    self.async_spawn(
+                        self._async_switch_to_feeder(serial), f"{serial} feeder switch"
+                    )
             else:
                 creds_changed, address_changed = known[0] != pair, known[1] != address
                 if creds_changed:
@@ -758,15 +782,15 @@ class KumoHub:
             link = self.links.get(serial)
             if link is None:
                 if serial not in self.devices:
-                    self._spawn(
+                    self.async_spawn(
                         self._async_add_new_device(self._stored_device(serial), {}),
                         f"{serial} add",
                     )
                 continue
             if creds_changed:
-                self._spawn(link.async_on_credentials_changed(), f"{serial} credentials")
+                self.async_spawn(link.async_on_credentials_changed(), f"{serial} credentials")
             elif address_changed:
-                self._spawn(link.async_on_address_changed(), f"{serial} address")
+                self.async_spawn(link.async_on_address_changed(), f"{serial} address")
 
     def serial_for_mac(self, mac: str) -> str | None:
         """Serial of the unit or device with this MAC, if it belongs to this entry."""
@@ -797,5 +821,5 @@ class KumoHub:
         updated = self.credentials.get(serial)
         link = self.links.get(serial)
         if link is not None and updated is not None and updated.address == unit.address:
-            self._spawn(link.async_on_address_changed(), f"{serial} dhcp")
+            self.async_spawn(link.async_on_address_changed(), f"{serial} dhcp")
         return True

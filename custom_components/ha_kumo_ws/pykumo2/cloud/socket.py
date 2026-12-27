@@ -28,6 +28,7 @@ FORWARDED_EVENTS = (
     "profile_update",
     "adapter_update",
     "acoil_update",
+    "hold_update",
 )
 # force_adapter_request type -> event that answers it; others are fire-and-forget.
 _ANSWERED_BY = {
